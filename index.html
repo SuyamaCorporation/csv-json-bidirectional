@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CSV ⇄ JSON 双方向変換</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+<div class="max-w-6xl mx-auto p-6">
+  <header class="mb-4">
+    <h1 class="text-2xl font-bold">CSV ⇄ JSON 双方向変換</h1>
+    <p class="text-sm text-slate-600 mt-1">1行目をヘッダとした型推論つきの双方向変換ツール。最大 1000 行までプレビューします。</p>
+  </header>
+
+  <div class="flex gap-1 mb-4" role="tablist">
+    <button id="tabC2J" role="tab" class="tabBtn px-4 py-2 rounded-t font-semibold bg-blue-600 text-white">CSV → JSON</button>
+    <button id="tabJ2C" role="tab" class="tabBtn px-4 py-2 rounded-t font-semibold bg-slate-200 text-slate-700">JSON → CSV</button>
+  </div>
+
+  <section class="bg-white rounded-lg shadow p-4 mb-4">
+    <div class="flex flex-wrap items-end gap-3 mb-3">
+      <div>
+        <label for="delim" class="block text-xs font-semibold text-slate-500">区切り文字</label>
+        <select id="delim" class="border border-slate-300 rounded px-2 py-1 text-sm">
+          <option value=",">カンマ ,</option>
+          <option value="\t">タブ</option>
+          <option value=";">セミコロン ;</option>
+        </select>
+      </div>
+      <div id="inferWrap">
+        <label class="block text-xs font-semibold text-slate-500">型推論</label>
+        <label class="inline-flex items-center gap-1 text-sm"><input type="checkbox" id="inferType" checked> 数値 / true / false / null</label>
+      </div>
+      <button id="convertBtn" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded font-semibold ml-auto">変換実行</button>
+      <button id="copyBtn" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 rounded">コピー</button>
+      <button id="downloadBtn" class="bg-slate-700 hover:bg-slate-800 text-white px-3 py-2 rounded">ダウンロード</button>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div>
+        <label for="inputArea" id="inputLabel" class="block text-sm font-semibold mb-1">入力 (CSV)</label>
+        <textarea id="inputArea" rows="14" class="w-full border border-slate-300 rounded p-2 text-xs font-mono focus:ring-2 focus:ring-blue-400 outline-none" placeholder="CSV をここに貼付"></textarea>
+      </div>
+      <div>
+        <label for="outputArea" id="outputLabel" class="block text-sm font-semibold mb-1">出力 (JSON)</label>
+        <textarea id="outputArea" rows="14" readonly class="w-full border border-slate-300 rounded p-2 text-xs font-mono bg-slate-50"></textarea>
+      </div>
+    </div>
+    <p id="statusMsg" class="text-sm mt-2"></p>
+  </section>
+
+  <section class="bg-white rounded-lg shadow p-4">
+    <h2 class="font-semibold mb-2">最近の処理履歴 (5件)</h2>
+    <ul id="historyList" class="text-sm space-y-1"></ul>
+  </section>
+</div>
+
+<script>
+const STORAGE_KEY = 'csv-json-bidirectional:history';
+let mode = 'c2j'; // or 'j2c'
+
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); }
+  catch { return []; }
+}
+function saveHistory(arr) { localStorage.setItem(STORAGE_KEY, JSON.stringify(arr.slice(0,5))); }
+function pushHistory(direction, sizeBytes) {
+  const arr = loadHistory();
+  arr.unshift({ direction, sizeBytes, ts: new Date().toISOString() });
+  saveHistory(arr);
+  renderHistory();
+}
+function renderHistory() {
+  const ul = document.getElementById('historyList');
+  const arr = loadHistory();
+  if (!arr.length) { ul.innerHTML = '<li class="text-slate-400">履歴はまだありません</li>'; return; }
+  ul.innerHTML = arr.map(h => {
+    const kb = (h.sizeBytes/1024).toFixed(1);
+    const dir = h.direction === 'c2j' ? 'CSV→JSON' : 'JSON→CSV';
+    return `<li class="border-b border-slate-100 py-1 flex gap-3 text-slate-700"><span class="text-slate-400 text-xs">${h.ts.slice(0,16).replace('T',' ')}</span><span class="font-mono">${dir}</span><span class="text-slate-500">${kb} KB</span></li>`;
+  }).join('');
+}
+
+function setMode(m) {
+  mode = m;
+  const c2j = document.getElementById('tabC2J');
+  const j2c = document.getElementById('tabJ2C');
+  if (m === 'c2j') {
+    c2j.className = 'tabBtn px-4 py-2 rounded-t font-semibold bg-blue-600 text-white';
+    j2c.className = 'tabBtn px-4 py-2 rounded-t font-semibold bg-slate-200 text-slate-700';
+    document.getElementById('inputLabel').textContent = '入力 (CSV)';
+    document.getElementById('outputLabel').textContent = '出力 (JSON)';
+    document.getElementById('inferWrap').style.display = '';
+  } else {
+    j2c.className = 'tabBtn px-4 py-2 rounded-t font-semibold bg-blue-600 text-white';
+    c2j.className = 'tabBtn px-4 py-2 rounded-t font-semibold bg-slate-200 text-slate-700';
+    document.getElementById('inputLabel').textContent = '入力 (JSON 配列)';
+    document.getElementById('outputLabel').textContent = '出力 (CSV)';
+    document.getElementById('inferWrap').style.display = 'none';
+  }
+  document.getElementById('inputArea').value = '';
+  document.getElementById('outputArea').value = '';
+  document.getElementById('statusMsg').textContent = '';
+}
+
+function getDelim() {
+  const v = document.getElementById('delim').value;
+  return v === '\\t' ? '\t' : v;
+}
+
+// RFC4180 風 CSV パーサ
+function parseCSV(text, delim) {
+  const rows = [];
+  let cur = [];
+  let field = '';
+  let i = 0;
+  let inQuotes = false;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i+1] === '"') { field += '"'; i += 2; continue; }
+        inQuotes = false; i++; continue;
+      }
+      field += ch; i++; continue;
+    } else {
+      if (ch === '"') { inQuotes = true; i++; continue; }
+      if (ch === delim) { cur.push(field); field=''; i++; continue; }
+      if (ch === '\r') { i++; continue; }
+      if (ch === '\n') { cur.push(field); rows.push(cur); cur=[]; field=''; i++; continue; }
+      field += ch; i++;
+    }
+  }
+  if (field.length || cur.length) { cur.push(field); rows.push(cur); }
+  return rows;
+}
+
+function inferValue(s) {
+  if (s === '') return '';
+  if (s === 'null') return null;
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (/^-?\d+$/.test(s)) {
+    const n = Number(s);
+    if (Number.isSafeInteger(n)) return n;
+  }
+  if (/^-?\d*\.\d+(e[-+]?\d+)?$/i.test(s) || /^-?\d+e[-+]?\d+$/i.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n)) return n;
+  }
+  return s;
+}
+
+function csvToJson(text) {
+  const delim = getDelim();
+  const infer = document.getElementById('inferType').checked;
+  const rows = parseCSV(text, delim).filter(r => r.length > 1 || (r.length === 1 && r[0] !== ''));
+  if (!rows.length) return { result: '[]', count: 0 };
+  const headers = rows[0].map(h => h.trim());
+  const data = rows.slice(1, 1001).map(r => {
+    const obj = {};
+    for (let i = 0; i < headers.length; i++) {
+      const v = r[i] ?? '';
+      obj[headers[i]] = infer ? inferValue(v) : v;
+    }
+    return obj;
+  });
+  return { result: JSON.stringify(data, null, 2), count: data.length, truncated: rows.length - 1 > 1000 };
+}
+
+function escapeCsvField(v, delim) {
+  if (v === null || v === undefined) return '';
+  const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+  if (s.includes('"') || s.includes(delim) || s.includes('\n') || s.includes('\r')) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+function flatten(obj, prefix = '', out = {}) {
+  if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
+    out[prefix || 'value'] = obj;
+    return out;
+  }
+  for (const k of Object.keys(obj)) {
+    const nk = prefix ? `${prefix}.${k}` : k;
+    const v = obj[k];
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) flatten(v, nk, out);
+    else out[nk] = v;
+  }
+  return out;
+}
+
+function jsonToCsv(text) {
+  let data;
+  try { data = JSON.parse(text); }
+  catch (e) { throw new Error('JSON パース失敗: ' + e.message); }
+  if (!Array.isArray(data)) throw new Error('JSON は配列（[{...}, ...]）である必要があります');
+  if (!data.length) return { result: '', count: 0 };
+  const delim = getDelim();
+  const flatRows = data.slice(0, 1000).map(r => flatten(r));
+  const keys = [];
+  const seen = new Set();
+  for (const r of flatRows) for (const k of Object.keys(r)) if (!seen.has(k)) { seen.add(k); keys.push(k); }
+  const lines = [keys.map(k => escapeCsvField(k, delim)).join(delim)];
+  for (const r of flatRows) {
+    lines.push(keys.map(k => escapeCsvField(r[k], delim)).join(delim));
+  }
+  return { result: lines.join('\n'), count: flatRows.length, truncated: data.length > 1000 };
+}
+
+function setStatus(msg, isError = false) {
+  const el = document.getElementById('statusMsg');
+  el.textContent = msg;
+  el.className = 'text-sm mt-2 ' + (isError ? 'text-red-600' : 'text-emerald-700');
+}
+
+function convert() {
+  const inputEl = document.getElementById('inputArea');
+  const outEl = document.getElementById('outputArea');
+  const text = inputEl.value;
+  if (!text.trim()) { setStatus('入力が空です', true); outEl.value = ''; return; }
+  try {
+    const r = mode === 'c2j' ? csvToJson(text) : jsonToCsv(text);
+    outEl.value = r.result;
+    let msg = `成功: ${r.count} 行を変換`;
+    if (r.truncated) msg += '（先頭 1000 行のみ表示）';
+    setStatus(msg);
+    pushHistory(mode, new Blob([text]).size);
+  } catch (e) {
+    outEl.value = '';
+    setStatus(e.message || String(e), true);
+  }
+}
+
+async function copyOut() {
+  const v = document.getElementById('outputArea').value;
+  if (!v) { setStatus('出力が空です', true); return; }
+  try { await navigator.clipboard.writeText(v); setStatus('クリップボードにコピーしました'); }
+  catch { setStatus('コピー失敗（ブラウザ権限を確認）', true); }
+}
+
+function download() {
+  const v = document.getElementById('outputArea').value;
+  if (!v) { setStatus('出力が空です', true); return; }
+  const ext = mode === 'c2j' ? 'json' : 'csv';
+  const mime = mode === 'c2j' ? 'application/json' : 'text/csv';
+  const blob = new Blob([v], { type: mime + ';charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `converted-${Date.now()}.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  setStatus('ダウンロードを開始しました');
+}
+
+document.getElementById('tabC2J').addEventListener('click', () => setMode('c2j'));
+document.getElementById('tabJ2C').addEventListener('click', () => setMode('j2c'));
+document.getElementById('convertBtn').addEventListener('click', convert);
+document.getElementById('copyBtn').addEventListener('click', copyOut);
+document.getElementById('downloadBtn').addEventListener('click', download);
+
+renderHistory();
+</script>
+</body>
+</html>
